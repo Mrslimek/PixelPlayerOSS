@@ -31,6 +31,24 @@
     <string name="cd_navidrome_logo">Navidrome</string>
     <string name="cd_subsonic_logo">Subsonic</string>
 
+    <string name="auth_mpd_title">MPD</string>
+    <string name="auth_mpd_subtitle">Connect to your Music Player Daemon server</string>
+    <string name="auth_mpd_info_card">Uses the MPD protocol for library and control, plus the server\'s built-in HTTP stream output for playback on this device.</string>
+    <string name="auth_mpd_host_placeholder" translatable="false">192.168.1.100</string>
+    <string name="auth_mpd_host_hint">Hostname or IP of the MPD server. No scheme needed.</string>
+    <string name="auth_mpd_port_label">MPD port</string>
+    <string name="auth_mpd_password_hint">Optional — only needed if the server has a password.</string>
+    <string name="auth_mpd_stream_port_label">HTTP stream port</string>
+    <string name="auth_mpd_stream_path_label">HTTP stream path</string>
+    <string name="auth_mpd_footer">Requires an httpd audio output in the server\'s mpd.conf</string>
+    <string name="cd_mpd_logo">MPD</string>
+    <string name="auth_mpd_destination_title">Play MPD audio on</string>
+    <string name="auth_mpd_edit_connection">Edit connection</string>
+    <string name="auth_mpd_destination_phone">This phone (stream)</string>
+    <string name="auth_mpd_destination_both">Both phone and server</string>
+    <string name="auth_mpd_destination_server">Server speakers</string>
+    <string name="auth_mpd_destination_hint">Switching takes effect immediately. The server\'s other outputs are switched off accordingly.</string>
+
     <string name="auth_jellyfin_title">Jellyfin</string>
     <string name="auth_jellyfin_info_card">Connects to Jellyfin servers. Both HTTP and HTTPS are supported for local network access.</string>
     <string name="auth_jellyfin_subtitle">Connect to your Jellyfin media server</string>

@@ -199,3 +199,59 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         )
     }
 }
+
+/**
+ * v6 -> v7: MPD server cache tables (`mpd_songs`, `mpd_playlists`), mirroring the
+ * Navidrome/Jellyfin cache tables. Additive only — new tables, no changes to existing ones.
+ * The DDL must match the Room entities exactly (schema `7.json` is generated from them).
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+                CREATE TABLE IF NOT EXISTS `mpd_songs` (
+                    `id` TEXT NOT NULL,
+                    `mpd_id` TEXT NOT NULL,
+                    `playlist_id` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `artist` TEXT NOT NULL,
+                    `album_artist` TEXT,
+                    `album` TEXT NOT NULL,
+                    `cover_art_id` TEXT,
+                    `duration` INTEGER NOT NULL,
+                    `track_number` INTEGER NOT NULL,
+                    `disc_number` INTEGER NOT NULL,
+                    `year` INTEGER NOT NULL,
+                    `genre` TEXT,
+                    `bitRate` INTEGER,
+                    `mime_type` TEXT,
+                    `suffix` TEXT,
+                    `path` TEXT NOT NULL,
+                    `date_added` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_mpd_songs_mpd_id` ON `mpd_songs` (`mpd_id`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_mpd_songs_playlist_id` ON `mpd_songs` (`playlist_id`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_mpd_songs_playlist_id_date_added` " +
+                "ON `mpd_songs` (`playlist_id`, `date_added`)"
+        )
+        db.execSQL(
+            """
+                CREATE TABLE IF NOT EXISTS `mpd_playlists` (
+                    `id` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `song_count` INTEGER NOT NULL,
+                    `last_sync_time` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+            """.trimIndent()
+        )
+    }
+}

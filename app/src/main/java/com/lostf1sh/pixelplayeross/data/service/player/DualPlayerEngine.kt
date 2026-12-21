@@ -64,6 +64,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 
+import com.lostf1sh.pixelplayeross.data.mpd.MpdRepository
 import com.lostf1sh.pixelplayeross.data.navidrome.NavidromeStreamProxy
 
 data class ActiveDecoderInfo(
@@ -259,6 +260,7 @@ class DualPlayerEngine @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val navidromeStreamProxy: NavidromeStreamProxy,
     private val jellyfinStreamProxy: com.lostf1sh.pixelplayeross.data.jellyfin.JellyfinStreamProxy,
+    private val mpdRepository: MpdRepository,
     private val cloudOfflineRepository: CloudOfflineRepository,
     private val equalizerManager: EqualizerManager
 ) {
@@ -272,8 +274,8 @@ class DualPlayerEngine @Inject constructor(
         private const val POST_TRANSITION_OFFLOAD_GUARD_MS = 2_000L
         private const val MAX_AUXILIARY_TIMELINE_ITEMS = QueueWindowPolicy.MAX_AUXILIARY_TIMELINE_ITEMS
         private val LOCAL_MEDIA_SCHEMES = setOf("content", "file", "android.resource")
-        private val REMOTE_MEDIA_SCHEMES = setOf("http", "https", "navidrome", "jellyfin")
-        private val CLOUD_PROXY_SCHEMES = setOf("navidrome", "jellyfin")
+        private val REMOTE_MEDIA_SCHEMES = setOf("http", "https", "navidrome", "jellyfin", "mpd")
+        private val CLOUD_PROXY_SCHEMES = setOf("navidrome", "jellyfin", "mpd")
     }
 
     data class TransitionTarget(
@@ -1293,6 +1295,10 @@ class DualPlayerEngine @Inject constructor(
             "jellyfin" -> jellyfinStreamProxy
                 .takeIf { it.isReady() }
                 ?.resolveJellyfinUri(uriString)
+            // MPD has no per-song URL: every mpd:// item resolves directly to
+            // the server's single httpd stream (no proxy, no side effects —
+            // the server queue is set at tap time in PlayerViewModel).
+            "mpd" -> mpdRepository.getStreamUrl()
             else -> null
         }
         return proxyUrl?.let(Uri::parse)
@@ -1491,6 +1497,7 @@ class DualPlayerEngine @Inject constructor(
                 when (uri.scheme) {
                     "navidrome" -> resolveNavidromeUriAsync(uriString)
                     "jellyfin" -> resolveJellyfinUriAsync(uriString)
+                    "mpd" -> mpdRepository.getStreamUrl()?.let(Uri::parse)
                     else -> null
                 }
             },

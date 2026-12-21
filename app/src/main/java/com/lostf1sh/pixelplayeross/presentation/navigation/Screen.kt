@@ -86,6 +86,7 @@ sealed class Screen(val route: String) {
     }
     object NavidromeDashboard : Screen("navidrome_dashboard")
     object JellyfinDashboard : Screen("jellyfin_dashboard")
+    object MpdDashboard : Screen("mpd_dashboard")
     object CloudDownloads : Screen("cloud_downloads")
     object Updates : Screen("updates")
 

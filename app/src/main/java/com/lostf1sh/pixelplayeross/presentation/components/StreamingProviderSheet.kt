@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.lostf1sh.pixelplayeross.R
 import com.lostf1sh.pixelplayeross.presentation.jellyfin.auth.JellyfinLoginActivity
+import com.lostf1sh.pixelplayeross.presentation.mpd.auth.MpdLoginActivity
 import com.lostf1sh.pixelplayeross.presentation.navidrome.auth.NavidromeLoginActivity
 import com.lostf1sh.pixelplayeross.ui.theme.RoundedSans
 
@@ -42,6 +43,8 @@ fun StreamingProviderSheet(
     onNavigateToNavidromeDashboard: () -> Unit = {},
     isJellyfinLoggedIn: Boolean = false,
     onNavigateToJellyfinDashboard: () -> Unit = {},
+    isMpdLoggedIn: Boolean = false,
+    onNavigateToMpdDashboard: () -> Unit = {},
     sheetState: SheetState = rememberModalSheetState(
         skipPartiallyExpanded = true
     )
@@ -109,6 +112,23 @@ fun StreamingProviderSheet(
                                 onNavigateToNavidromeDashboard()
                             } else {
                                 context.startActivity(Intent(context, NavidromeLoginActivity::class.java))
+                            }
+                            onDismissRequest()
+                        }
+                    )
+
+                    ProviderRow(
+                        iconPainter = painterResource(R.drawable.rounded_music_note_24),
+                        iconTint = Color(0xFF7C4DFF),
+                        title = "MPD",
+                        subtitle = if (isMpdLoggedIn) "Connected" else "Connect your MPD server",
+                        shape = providerSegmentItemShape,
+                        isConnected = isMpdLoggedIn,
+                        onClick = {
+                            if (isMpdLoggedIn) {
+                                onNavigateToMpdDashboard()
+                            } else {
+                                context.startActivity(Intent(context, MpdLoginActivity::class.java))
                             }
                             onDismissRequest()
                         }

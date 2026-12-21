@@ -6,6 +6,7 @@ import com.lostf1sh.pixelplayeross.data.jellyfin.JellyfinRepository
 import com.lostf1sh.pixelplayeross.data.listenbrainz.InvalidServerUrlException
 import com.lostf1sh.pixelplayeross.data.listenbrainz.ListenBrainzProfileStats
 import com.lostf1sh.pixelplayeross.data.listenbrainz.ListenBrainzRepository
+import com.lostf1sh.pixelplayeross.data.mpd.MpdRepository
 import com.lostf1sh.pixelplayeross.data.navidrome.NavidromeRepository
 import com.lostf1sh.pixelplayeross.data.preferences.ListenBrainzPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -34,6 +35,7 @@ private const val PROFILE_STATS_POLL_MS = 20_000L
 enum class ExternalServiceAccount {
     NAVIDROME,
     JELLYFIN,
+    MPD,
     LISTENBRAINZ
 }
 
@@ -83,6 +85,7 @@ data class AccountsUiState(
 class AccountsViewModel @Inject constructor(
     private val navidromeRepository: NavidromeRepository,
     private val jellyfinRepository: JellyfinRepository,
+    private val mpdRepository: MpdRepository,
     private val listenBrainzRepository: ListenBrainzRepository,
     private val listenBrainzPreferences: ListenBrainzPreferencesRepository
 ) : ViewModel() {
@@ -99,6 +102,13 @@ class AccountsViewModel @Inject constructor(
     private val jellyfinStateFlow = combine(
         jellyfinRepository.isLoggedInFlow,
         jellyfinRepository.getPlaylists().map { it.size }
+    ) { connected, playlistCount ->
+        connected to playlistCount
+    }
+
+    private val mpdStateFlow = combine(
+        mpdRepository.isLoggedInFlow,
+        mpdRepository.getPlaylists().map { it.size }
     ) { connected, playlistCount ->
         connected to playlistCount
     }
@@ -169,7 +179,8 @@ class AccountsViewModel @Inject constructor(
         combine(
             listOf(
                 navidromeStateFlow,
-                jellyfinStateFlow
+                jellyfinStateFlow,
+                mpdStateFlow
             )
         ) { it.toList() },
         listenBrainzStateFlow,
@@ -177,6 +188,7 @@ class AccountsViewModel @Inject constructor(
     ) { states, listenBrainz, activeLogouts ->
         val (navidromeConnected, navidromePlaylistCount) = states[0]
         val (jellyfinConnected, jellyfinPlaylistCount) = states[1]
+        val (mpdConnected, mpdPlaylistCount) = states[2]
 
         val connectedAccounts = buildList {
             if (navidromeConnected) {
@@ -213,6 +225,24 @@ class AccountsViewModel @Inject constructor(
                     )
                 )
             }
+            if (mpdConnected) {
+                add(
+                    ExternalAccountUiModel(
+                        service = ExternalServiceAccount.MPD,
+                        title = "MPD",
+                        accountLabel = mpdRepository.serverHost
+                            ?.let { host -> "$host:${mpdRepository.serverPort}" }
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "MPD server connected",
+                        syncedContentLabel = formatCount(
+                            count = mpdPlaylistCount,
+                            singular = "synced playlist",
+                            plural = "synced playlists"
+                        ),
+                        isLoggingOut = ExternalServiceAccount.MPD in activeLogouts
+                    )
+                )
+            }
             if (listenBrainz != null) {
                 add(
                     ExternalAccountUiModel(
@@ -239,6 +269,7 @@ class AccountsViewModel @Inject constructor(
         val disconnectedServices = buildList {
             if (!navidromeConnected) add(ExternalServiceAccount.NAVIDROME)
             if (!jellyfinConnected) add(ExternalServiceAccount.JELLYFIN)
+            if (!mpdConnected) add(ExternalServiceAccount.MPD)
             if (listenBrainz == null) add(ExternalServiceAccount.LISTENBRAINZ)
         }
 
@@ -259,6 +290,7 @@ class AccountsViewModel @Inject constructor(
                     when (service) {
                         ExternalServiceAccount.NAVIDROME -> navidromeRepository.logout()
                         ExternalServiceAccount.JELLYFIN -> jellyfinRepository.logout()
+                        ExternalServiceAccount.MPD -> mpdRepository.logout()
                         ExternalServiceAccount.LISTENBRAINZ -> listenBrainzRepository.disconnect()
                     }
                 }

@@ -26,12 +26,13 @@ object GenreParser {
      */
     const val JELLYFIN_PLACEHOLDER = "Jellyfin"
     const val NAVIDROME_PLACEHOLDER = "Navidrome"
+    const val MPD_PLACEHOLDER = "MPD"
 
     /** Placeholders tag editors and MediaStore write for a missing genre. */
     private val UNKNOWN_VALUES = setOf("unknown", "<unknown>", "unknown genre")
 
     /** Every cloud source placeholder, see [JELLYFIN_PLACEHOLDER]. */
-    val SOURCE_PLACEHOLDERS: List<String> = listOf(JELLYFIN_PLACEHOLDER, NAVIDROME_PLACEHOLDER)
+    val SOURCE_PLACEHOLDERS: List<String> = listOf(JELLYFIN_PLACEHOLDER, NAVIDROME_PLACEHOLDER, MPD_PLACEHOLDER)
 
     private val SOURCE_PLACEHOLDER_KEYS = SOURCE_PLACEHOLDERS.mapTo(HashSet(), ::key)
 

@@ -70,6 +70,7 @@ object MediaItemBuilder {
     private val CLOUD_ARTWORK_SCHEMES = setOf(
         "navidrome_cover",
         "jellyfin_cover",
+        "mpd_cover",
     )
     private val SUPPORTED_INTERNAL_ARTWORK_SCHEMES = setOf(
         LocalArtworkUri.SCHEME,
@@ -122,6 +123,7 @@ object MediaItemBuilder {
     const val EXTERNAL_EXTRA_SAMPLE_RATE = EXTERNAL_EXTRA_PREFIX + "SAMPLE_RATE"
     const val EXTERNAL_EXTRA_FILE_PATH = EXTERNAL_EXTRA_PREFIX + "FILE_PATH"
     const val EXTERNAL_EXTRA_NAVIDROME_ID = EXTERNAL_EXTRA_PREFIX + "NAVIDROME_ID"
+    const val EXTERNAL_EXTRA_MPD_PATH = EXTERNAL_EXTRA_PREFIX + "MPD_PATH"
 
     fun build(song: Song): MediaItem {
         return MediaItem.Builder()
@@ -332,6 +334,7 @@ object MediaItemBuilder {
             putInt(EXTERNAL_EXTRA_SAMPLE_RATE, song.sampleRate ?: 0)
             putString(EXTERNAL_EXTRA_FILE_PATH, song.path)
             song.navidromeId?.let { putString(EXTERNAL_EXTRA_NAVIDROME_ID, it) }
+            song.mpdPath?.let { putString(EXTERNAL_EXTRA_MPD_PATH, it) }
         }
 
         metadataBuilder.setExtras(extras)

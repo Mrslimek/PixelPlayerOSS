@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -98,6 +99,7 @@ import com.lostf1sh.pixelplayeross.data.listenbrainz.ListenBrainzProfileStats
 import com.lostf1sh.pixelplayeross.presentation.components.CollapsibleCommonTopBar
 import com.lostf1sh.pixelplayeross.presentation.components.MiniPlayerHeight
 import com.lostf1sh.pixelplayeross.presentation.jellyfin.auth.JellyfinLoginActivity
+import com.lostf1sh.pixelplayeross.presentation.mpd.auth.MpdLoginActivity
 import com.lostf1sh.pixelplayeross.presentation.navidrome.auth.NavidromeLoginActivity
 import com.lostf1sh.pixelplayeross.presentation.viewmodel.AccountsViewModel
 import com.lostf1sh.pixelplayeross.presentation.viewmodel.ExternalAccountUiModel
@@ -116,6 +118,7 @@ fun AccountsScreen(
     onBackClick: () -> Unit,
     onOpenNavidromeDashboard: () -> Unit = {},
     onOpenJellyfinDashboard: () -> Unit = {},
+    onOpenMpdDashboard: () -> Unit = {},
     viewModel: AccountsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -203,6 +206,7 @@ fun AccountsScreen(
                 service = service,
                 onOpenNavidromeDashboard = onOpenNavidromeDashboard,
                 onOpenJellyfinDashboard = onOpenJellyfinDashboard,
+                onOpenMpdDashboard = onOpenMpdDashboard,
                 preferDashboard = false
             )
         }
@@ -245,6 +249,7 @@ fun AccountsScreen(
                                 service = account.service,
                                 onOpenNavidromeDashboard = onOpenNavidromeDashboard,
                                 onOpenJellyfinDashboard = onOpenJellyfinDashboard,
+                                onOpenMpdDashboard = onOpenMpdDashboard,
                                 preferDashboard = true
                             )
                         },
@@ -253,6 +258,8 @@ fun AccountsScreen(
                             painterResource(R.drawable.ic_jellyfin)
                         } else if (account.service == ExternalServiceAccount.NAVIDROME) {
                             painterResource(R.drawable.ic_navidrome_md3)
+                        } else if (account.service == ExternalServiceAccount.MPD) {
+                            painterResource(R.drawable.ic_mpd)
                         } else null,
                         extraContent = if (account.service == ExternalServiceAccount.LISTENBRAINZ) {
                             {
@@ -587,6 +594,14 @@ private fun servicePalette(service: ExternalServiceAccount): ServicePalette {
             primaryActionContainer = Color(0xFFE3F2FD),
             primaryActionTint = Color(0xFF1565C0)
         )
+        ExternalServiceAccount.MPD -> ServicePalette(
+            iconContainer = Color(0xFF7C4DFF),
+            iconTint = Color.White,
+            statusContainer = Color(0xFFEDE7F6),
+            statusTint = Color(0xFF4527A0),
+            primaryActionContainer = Color(0xFFEDE7F6),
+            primaryActionTint = Color(0xFF4527A0)
+        )
         ExternalServiceAccount.LISTENBRAINZ -> ServicePalette(
             iconContainer = Color(0xFFEB743B),
             iconTint = Color.White,
@@ -600,6 +615,7 @@ private fun servicePalette(service: ExternalServiceAccount): ServicePalette {
 
 private fun accountIcon(service: ExternalServiceAccount): ImageVector {
     return when (service) {
+        ExternalServiceAccount.MPD -> Icons.Rounded.MusicNote
         ExternalServiceAccount.NAVIDROME -> Icons.Rounded.CloudQueue
         ExternalServiceAccount.JELLYFIN -> Icons.Rounded.CloudQueue
         ExternalServiceAccount.LISTENBRAINZ -> Icons.Rounded.GraphicEq
@@ -652,6 +668,7 @@ private fun serviceDisplayName(service: ExternalServiceAccount): String {
     return when (service) {
         ExternalServiceAccount.NAVIDROME -> stringResource(R.string.cd_subsonic_logo)
         ExternalServiceAccount.JELLYFIN -> stringResource(R.string.auth_jellyfin_title)
+        ExternalServiceAccount.MPD -> stringResource(R.string.auth_mpd_title)
         ExternalServiceAccount.LISTENBRAINZ -> stringResource(R.string.accounts_listenbrainz_title)
     }
 }
@@ -661,6 +678,7 @@ private fun openService(
     service: ExternalServiceAccount,
     onOpenNavidromeDashboard: () -> Unit,
     onOpenJellyfinDashboard: () -> Unit,
+    onOpenMpdDashboard: () -> Unit,
     preferDashboard: Boolean
 ) {
     when (service) {
@@ -681,6 +699,16 @@ private fun openService(
                 safeStartActivity(
                     context = context,
                     intent = Intent(context, JellyfinLoginActivity::class.java)
+                )
+            }
+        }
+        ExternalServiceAccount.MPD -> {
+            if (preferDashboard) {
+                onOpenMpdDashboard()
+            } else {
+                safeStartActivity(
+                    context = context,
+                    intent = Intent(context, MpdLoginActivity::class.java)
                 )
             }
         }
@@ -748,6 +776,11 @@ private fun ConnectServiceButton(
             )
             ExternalServiceAccount.NAVIDROME -> Icon(
                 painter = painterResource(R.drawable.ic_navidrome_md3),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            ExternalServiceAccount.MPD -> Icon(
+                painter = painterResource(R.drawable.ic_mpd),
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )

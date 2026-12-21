@@ -74,6 +74,7 @@ class PlayerViewModelTest {
 
     private lateinit var playerViewModel: PlayerViewModel
     private val mockMusicRepository: MusicRepository = mockk()
+    private val mockMpdRepository: com.lostf1sh.pixelplayeross.data.mpd.MpdRepository = mockk(relaxed = true)
     private val mockUserPreferencesRepository: UserPreferencesRepository = mockk(relaxed = true)
     private val mockThemePreferencesRepository: ThemePreferencesRepository = mockk(relaxed = true)
     private val mockAlbumArtThemeDao: AlbumArtThemeDao = mockk(relaxed = true)
@@ -210,6 +211,12 @@ class PlayerViewModelTest {
         coEvery { mockMusicRepository.getSongIdsSorted(any(), any()) } returns emptyList()
         coEvery { mockMusicRepository.getFavoriteSongIdsSorted(any(), any()) } returns emptyList()
         every { mockLyricsStateHolder.songUpdates } returns MutableSharedFlow()
+        every { mockMpdRepository.isLoggedInFlow } returns MutableStateFlow(false)
+        every { mockMpdRepository.playDestinationFlow } returns
+            MutableStateFlow(com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.PHONE)
+        every { mockMpdRepository.nowPlayingSongFlow } returns MutableStateFlow(null)
+        every { mockMpdRepository.nowPlayingStatusFlow } returns MutableStateFlow(null)
+        every { mockMpdRepository.serverSnapshotFlow } returns MutableStateFlow(null)
 
         val sessionToken = mockk<SessionToken>(relaxed = true)
         mockMediaControllerFactory = mockk(relaxed = true)
@@ -236,6 +243,7 @@ class PlayerViewModelTest {
             mockAlbumArtThemeDao,
             mockSyncManager,
             mockDualPlayerEngine,
+            mockMpdRepository,
             mockAppShortcutManager,
             mockListeningStatsTracker,
             mockDailyMixStateHolder,

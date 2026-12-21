@@ -118,6 +118,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.lostf1sh.pixelplayeross.presentation.viewmodel.AudioBookmarksViewModel
@@ -260,9 +262,12 @@ fun FullPlayerContent(
     var showArtistPicker by rememberSaveable { mutableStateOf(false) }
     var showSaveBookmarkDialog by rememberSaveable { mutableStateOf(false) }
     var showAudioOutputSheet by rememberSaveable { mutableStateOf(false) }
+    var showMpdDestinationSheet by rememberSaveable { mutableStateOf(false) }
     val bookmarksViewModel: AudioBookmarksViewModel = hiltViewModel()
     
     val lyricsSearchUiState by playerViewModel.lyricsSearchUiState.collectAsStateWithLifecycle()
+    val mpdLoggedIn by playerViewModel.mpdLoggedInFlow.collectAsStateWithLifecycle()
+    val mpdPlayDestination by playerViewModel.mpdPlayDestinationFlow.collectAsStateWithLifecycle()
 
     val fullPlayerSlice by playerViewModel.fullPlayerSlice.collectAsStateWithLifecycle()
     val currentSongArtists = fullPlayerSlice.currentSongArtists
@@ -805,6 +810,29 @@ fun FullPlayerContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (mpdLoggedIn && song.mpdPath != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(playerOnAccentColor.copy(alpha = 0.7f))
+                                        .clickable { showMpdDestinationSheet = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = when (mpdPlayDestination) {
+                                            com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.PHONE ->
+                                                Icons.Rounded.PhoneAndroid
+                                            com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.BOTH ->
+                                                Icons.Rounded.Devices
+                                            com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER ->
+                                                Icons.Rounded.Speaker
+                                        },
+                                        contentDescription = stringResource(R.string.auth_mpd_destination_title),
+                                        tint = playerAccentColor
+                                    )
+                                }
+                            }
                             val bluetoothOutputName = bluetoothName?.takeIf { isBluetoothEnabled }
                             Box(
                                 modifier = Modifier
@@ -1053,6 +1081,15 @@ fun FullPlayerContent(
         AudioOutputBottomSheet(
             sheetState = rememberModalSheetState(skipPartiallyExpanded = true),
             onDismiss = { showAudioOutputSheet = false }
+        )
+    }
+
+    if (showMpdDestinationSheet) {
+        com.lostf1sh.pixelplayeross.presentation.mpd.MpdPlayDestinationSheet(
+            destination = mpdPlayDestination,
+            onSelectDestination = { playerViewModel.setMpdPlayDestination(it) },
+            onDismiss = { showMpdDestinationSheet = false },
+            sheetState = rememberModalSheetState(skipPartiallyExpanded = true)
         )
     }
 }

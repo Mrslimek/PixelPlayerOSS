@@ -56,7 +56,9 @@ import com.lostf1sh.pixelplayeross.data.repository.MusicRepository
 import com.lostf1sh.pixelplayeross.data.service.player.AudioDecoderPolicy
 import com.lostf1sh.pixelplayeross.data.service.player.DualPlayerEngine
 import com.lostf1sh.pixelplayeross.data.service.player.FadingPlayer
+import com.lostf1sh.pixelplayeross.data.mpd.MpdRepository
 import com.lostf1sh.pixelplayeross.data.service.player.MappingPlayer
+import com.lostf1sh.pixelplayeross.data.service.player.MpdTransportPlayer
 import com.lostf1sh.pixelplayeross.data.service.player.PreviousButtonPlayer
 import com.lostf1sh.pixelplayeross.data.service.player.TransitionController
 import com.lostf1sh.pixelplayeross.data.service.player.selectCanonicalCloudPlaybackUri
@@ -202,6 +204,8 @@ class MusicService : MediaSessionService() {
     @Inject
     lateinit var navidromeRepository: NavidromeRepository
     @Inject
+    lateinit var mpdRepository: MpdRepository
+    @Inject
     lateinit var listeningStatsTracker: ListeningStatsTracker
     @Inject
     lateinit var sleepTimerSession: SleepTimerSession
@@ -323,6 +327,10 @@ class MusicService : MediaSessionService() {
         return (this as? PreviousButtonPlayer)?.innerPlayer ?: this
     }
 
+    private fun Player.unwrapMpdTransportPlayer(): Player {
+        return (this as? MpdTransportPlayer)?.innerPlayer ?: this
+    }
+
     private fun Player.unwrapMappingPlayer(): Player {
         return (this as? MappingPlayer)?.innerPlayer ?: this
     }
@@ -341,14 +349,19 @@ class MusicService : MediaSessionService() {
             innerPlayer = fadingPlayer,
             context = this
         )
-        return PreviousButtonPlayer(
+        val mpdTransportPlayer = MpdTransportPlayer(
             innerPlayer = mappingPlayer,
+            scope = appScope,
+            mpdRepository = mpdRepository
+        )
+        return PreviousButtonPlayer(
+            innerPlayer = mpdTransportPlayer,
             behaviorProvider = { previousButtonBehavior }
         )
     }
 
     private fun Player.unwrapSessionPlayer(): Player =
-        unwrapPreviousButtonPlayer().unwrapMappingPlayer().unwrapFadingPlayer()
+        unwrapPreviousButtonPlayer().unwrapMpdTransportPlayer().unwrapMappingPlayer().unwrapFadingPlayer()
 
     private fun publishMediaSessionPlayer(player: Player, logMessage: String) {
         val session = mediaSession ?: return

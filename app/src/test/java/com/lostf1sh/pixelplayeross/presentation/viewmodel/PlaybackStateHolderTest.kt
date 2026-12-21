@@ -57,6 +57,7 @@ class PlaybackStateHolderTest {
         dualPlayerEngine = dualPlayerEngine,
         userPreferencesRepository = userPreferencesRepository,
         queueStateHolder = queueStateHolder,
+        mpdRepository = mockk(relaxed = true),
         appContext = appContext
     )
 

@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 internal fun String.withNavidromeCoverSize(sizePx: Int): String {
-    if (!startsWith("navidrome_cover://") && !startsWith("jellyfin_cover://")) return this
+    if (!startsWith("navidrome_cover://") && !startsWith("jellyfin_cover://") && !startsWith("mpd_cover://")) return this
     val uri = substringBefore('#')
     val query = uri.substringAfter('?', "").split('&')
         .filter { it.isNotEmpty() && it.substringBefore('=') != "size" } + "size=$sizePx"

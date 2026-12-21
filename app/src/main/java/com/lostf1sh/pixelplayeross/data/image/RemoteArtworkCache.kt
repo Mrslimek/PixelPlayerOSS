@@ -41,7 +41,7 @@ internal object RemoteArtworkCache {
     /** Cover size the fetchers request when the cover URI carries no `size` parameter. */
     const val DEFAULT_COVER_SIZE_PX = 500
 
-    private val COVER_SCHEMES = setOf("navidrome_cover", "jellyfin_cover")
+    private val COVER_SCHEMES = setOf("navidrome_cover", "jellyfin_cover", "mpd_cover")
 
     private val downloadLocks = HashMap<String, DownloadLock>()
 
@@ -101,6 +101,37 @@ internal object RemoteArtworkCache {
         withDownloadLock(file) {
             cachedResult(file) ?: fetchAndCache(client, request, file)
         }
+
+    /**
+     * Caches already-downloaded [bytes] (e.g. MPD `albumart` responses, which
+     * arrive without an HTTP exchange) under the same lock and image-signature
+     * rules as [download].
+     */
+    @Throws(IOException::class)
+    suspend fun cacheBytes(file: File, bytes: ByteArray): SourceResult =
+        withDownloadLock(file) {
+            cachedResult(file) ?: cacheBytesLocked(file, bytes)
+        }
+
+    private fun cacheBytesLocked(file: File, bytes: ByteArray): SourceResult {
+        if (!hasImageSignature(bytes)) {
+            throw IOException("Response is not an image (${bytes.size} bytes)")
+        }
+
+        val tempFile = File.createTempFile(file.name, ".tmp", file.parentFile)
+        try {
+            tempFile.writeBytes(bytes)
+            if (!tempFile.renameTo(file)) throw IOException("Could not move artwork into $file")
+        } finally {
+            tempFile.delete()
+        }
+
+        return SourceResult(
+            source = ImageSource(file = file.absolutePath.toPath(), fileSystem = FileSystem.SYSTEM),
+            mimeType = imageMimeType(bytes.take(SIGNATURE_BYTES).toByteArray()) ?: "image/jpeg",
+            dataSource = DataSource.NETWORK
+        )
+    }
 
     private class DownloadLock {
         val mutex = Mutex()

@@ -94,6 +94,13 @@
             android:theme="@style/Theme.PixelPlayer"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".presentation.mpd.auth.MpdLoginActivity"
+            android:exported="false"
+            android:label="MPD Login"
+            android:theme="@style/Theme.PixelPlayer"
+            android:windowSoftInputMode="adjustResize" />
+
 
         <activity
             android:name=".ExternalPlayerActivity"

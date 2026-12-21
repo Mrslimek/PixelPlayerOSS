@@ -32,10 +32,12 @@ object ListenBrainzSource {
     const val LOCAL = "LOCAL"
     const val NAVIDROME = "NAVIDROME"
     const val JELLYFIN = "JELLYFIN"
+    const val MPD = "MPD"
 
     fun fromSourceType(sourceType: Int): String = when (sourceType) {
         SourceType.NAVIDROME -> NAVIDROME
         SourceType.JELLYFIN -> JELLYFIN
+        SourceType.MPD -> MPD
         else -> LOCAL
     }
 }

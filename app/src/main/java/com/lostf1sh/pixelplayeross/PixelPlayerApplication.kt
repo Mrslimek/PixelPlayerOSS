@@ -51,6 +51,9 @@ class PixelPlayerApplication : Application(), ImageLoaderFactory, Configuration.
     lateinit var jellyfinCoilFetcherFactory: dagger.Lazy<com.lostf1sh.pixelplayeross.data.image.JellyfinCoilFetcher.Factory>
 
     @Inject
+    lateinit var mpdCoilFetcherFactory: dagger.Lazy<com.lostf1sh.pixelplayeross.data.image.MpdCoilFetcher.Factory>
+
+    @Inject
     lateinit var localArtworkCoilFetcherFactory: dagger.Lazy<com.lostf1sh.pixelplayeross.data.image.LocalArtworkCoilFetcher.Factory>
 
     @Inject
@@ -176,6 +179,7 @@ class PixelPlayerApplication : Application(), ImageLoaderFactory, Configuration.
                 add(localArtworkCoilFetcherFactory.get())
                 add(navidromeCoilFetcherFactory.get())
                 add(jellyfinCoilFetcherFactory.get())
+                add(mpdCoilFetcherFactory.get())
             }
             .build()
     }

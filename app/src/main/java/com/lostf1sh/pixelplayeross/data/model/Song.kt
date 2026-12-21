@@ -37,6 +37,8 @@ data class Song(
     val sampleRate: Int?,
     val navidromeId: String? = null,
     val jellyfinId: String? = null,
+    /** Server-relative path when this song comes from an MPD server, else null. */
+    val mpdPath: String? = null,
 ) : Parcelable {
     /**
      * Returns the display string for artists.
@@ -87,7 +89,8 @@ data class Song(
                 bitrate = 0,
                 sampleRate = 0,
                 navidromeId = null,
-                jellyfinId = null
+                jellyfinId = null,
+                mpdPath = null
             )
         }
     }

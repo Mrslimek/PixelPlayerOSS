@@ -368,6 +368,9 @@ interface MusicDao {
     @Query("SELECT id FROM songs WHERE source_type = 6")
     suspend fun getAllJellyfinSongIds(): List<Long>
 
+    @Query("SELECT id FROM songs WHERE source_type = 7")
+    suspend fun getAllMpdSongIds(): List<Long>
+
     @Query("SELECT id, content_uri_string AS contentUriString FROM songs WHERE source_type = 6")
     suspend fun getAllJellyfinSongUriMappings(): List<SongIdUriMapping>
 
@@ -404,6 +407,13 @@ interface MusicDao {
         val jellyfinSongIds = getAllJellyfinSongIds()
         if (jellyfinSongIds.isEmpty()) return
         deleteSongsAndRelatedData(jellyfinSongIds)
+    }
+
+    @Transaction
+    suspend fun clearAllMpdSongs() {
+        val mpdSongIds = getAllMpdSongIds()
+        if (mpdSongIds.isEmpty()) return
+        deleteSongsAndRelatedData(mpdSongIds)
     }
 
     /**

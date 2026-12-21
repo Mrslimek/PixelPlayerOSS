@@ -253,6 +253,7 @@ class SongInfoBottomSheetViewModel @Inject constructor(
         return when {
             normalized.startsWith("navidrome://") || normalized.startsWith("navidrome:") -> "Navidrome"
             normalized.startsWith("jellyfin://") || normalized.startsWith("jellyfin:") -> "Jellyfin"
+            normalized.startsWith("mpd://") || normalized.startsWith("mpd:") -> "MPD"
             else -> null
         }
     }

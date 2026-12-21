@@ -105,7 +105,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import com.lostf1sh.pixelplayeross.data.mpd.toSong
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -279,6 +281,7 @@ class PlayerViewModel @Inject constructor(
     val syncManager: SyncManager,
 
     private val dualPlayerEngine: DualPlayerEngine,
+    private val mpdRepository: com.lostf1sh.pixelplayeross.data.mpd.MpdRepository,
     private val appShortcutManager: AppShortcutManager,
     private val listeningStatsTracker: ListeningStatsTracker,
     private val dailyMixStateHolder: DailyMixStateHolder,
@@ -303,6 +306,44 @@ class PlayerViewModel @Inject constructor(
     private val mediaControllerFactory: com.lostf1sh.pixelplayeross.data.media.MediaControllerFactory,
     private val dispatchers: DispatcherProvider
 ) : ViewModel() {
+
+    val mpdLoggedInFlow: StateFlow<Boolean> = mpdRepository.isLoggedInFlow
+
+    val mpdPlayDestinationFlow: StateFlow<com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination> =
+        mpdRepository.playDestinationFlow
+
+    /**
+     * Sets the MPD playback destination (persisted in the repository) and applies
+     * it immediately: server outputs switch now, and local stream consumption
+     * starts/stops to match (paused-but-loaded in server-speakers mode).
+     */
+    fun setMpdPlayDestination(
+        destination: com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination
+    ) {
+        mpdRepository.setPlayDestination(destination)
+        val controller = mediaController ?: return
+        val current = playbackStateHolder.stablePlayerState.value.currentSong
+        if (current?.mpdPath == null) return
+        viewModelScope.launch {
+            if (destination ==
+                com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+            ) {
+                controller.pause()
+            }
+            mpdRepository.applyPlayDestinationNow()
+                .onFailure { error -> Timber.w(error, "Applying MPD play destination failed") }
+            if (destination !=
+                com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+            ) {
+                if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
+                    controller.prepare()
+                }
+                if (mpdRepository.nowPlayingStatusFlow.value?.state == "play") {
+                    controller.play()
+                }
+            }
+        }
+    }
 
     private val _playerUiState = MutableStateFlow(PlayerUiState())
     val playerUiState: StateFlow<PlayerUiState> = _playerUiState.asStateFlow()
@@ -886,6 +927,9 @@ class PlayerViewModel @Inject constructor(
     @Inject
     lateinit var imageCacheManager: com.lostf1sh.pixelplayeross.data.media.ImageCacheManager
 
+    /** True once controller setup ran (and had its chance to restore a local session). */
+    private val mpdSetupDoneFlow = MutableStateFlow(false)
+
     init {
         viewModelScope.launch { offerToRestoreInterruptedSaves() }
         listeningStatsTracker.initialize(viewModelScope)
@@ -893,6 +937,43 @@ class PlayerViewModel @Inject constructor(
         lyricsStateHolder.initialize(viewModelScope, lyricsLoadCallback, playbackStateHolder.stablePlayerState)
         playbackStateHolder.initialize(coroutineScope = viewModelScope)
         themeStateHolder.initialize(viewModelScope)
+
+        // MPD mode is server-authoritative: while an MPD session is active
+        // the server snapshot is the ONLY writer of now-playing state (song,
+        // queue, play state, position, duration, repeat/shuffle, audio
+        // format). Controller-derived writers are ignored in that mode (see
+        // the isMpdUiActive guards in the controller listeners), so the UI
+        // can never present a locally-assumed song/queue/state. Nothing is
+        // optimistically echoed: toggles appear once a poll confirms them.
+        // Re-evaluated on snapshot changes AND on context changes (controller
+        // setup completing, stable song path changing): a paused server
+        // emits an unchanged snapshot, which StateFlow would conflate away
+        // exactly when cold-start context is established late.
+        viewModelScope.launch {
+            combine(
+                mpdRepository.serverSnapshotFlow,
+                mpdSetupDoneFlow,
+                playbackStateHolder.stablePlayerState
+                    .map { it.currentSong?.mpdPath }
+                    .distinctUntilChanged()
+            ) { snapshot, _, _ -> snapshot }
+                .collect { snapshot ->
+                    if (snapshot != null && (isMpdUiActive() || canServerEstablishMpdContext())) {
+                        projectMpdSnapshot(snapshot)
+                    }
+                }
+        }
+        // A local song becoming current ends any MPD session context.
+        viewModelScope.launch {
+            playbackStateHolder.stablePlayerState
+                .map { it.currentSong }
+                .distinctUntilChangedBy { it?.id }
+                .collect { song ->
+                    if (song != null) {
+                        mpdRepository.lastPlaybackWasMpd = song.mpdPath != null
+                    }
+                }
+        }
 
         viewModelScope.launch {
             val snapshot = runCatching {
@@ -1744,7 +1825,7 @@ class PlayerViewModel @Inject constructor(
 
             viewModelScope.launch {
                 val isPersistent = userPreferencesRepository.persistentShuffleEnabledFlow.first()
-                if (isPersistent) {
+                if (isPersistent && !isMpdSessionContext()) {
                     val savedShuffle = userPreferencesRepository.isShuffleOnFlow.first()
                     playbackStateHolder.updateStablePlayerState { it.copy(isShuffleEnabled = savedShuffle) }
                 }
@@ -2004,7 +2085,8 @@ class PlayerViewModel @Inject constructor(
             controller.isConnected &&
             !dualPlayerEngine.isTransitionRunning() &&
             songIndexInQueue != -1 &&
-            queueMatchesContext
+            queueMatchesContext &&
+            song.mpdPath == null
         ) {
             controller.resolveReusablePlaybackTargetIndex(
                 songIndexInQueue = songIndexInQueue,
@@ -2037,6 +2119,28 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun playSongAtPosition(song: Song, startPositionMs: Long) {
+        if (song.mpdPath != null) {
+            val queueIndex = _playerUiState.value.currentPlaybackQueue
+                .indexOfFirst { it.id == song.id }
+            viewModelScope.launch {
+                mpdRepository.playOnServerAt(song.mpdPath!!)
+                    .onFailure { error ->
+                        Timber.w(error, "Playing MPD queue item on server failed")
+                    }
+                val controller = mediaController ?: return@launch
+                if (queueIndex >= 0 && controller.mediaItemCount > queueIndex) {
+                    controller.seekTo(queueIndex, 0L)
+                }
+                if (mpdRepository.playDestination !=
+                    com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+                ) {
+                    controller.play()
+                }
+                _isSheetVisible.value = true
+                _sheetState.value = PlayerSheetState.EXPANDED
+            }
+            return
+        }
         viewModelScope.launch {
             val controller = mediaController ?: return@launch
             val bookmarkStartPositionMs = startPositionMs.coerceAtLeast(0L)
@@ -2151,6 +2255,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun removeSongFromQueue(songId: String) {
+        val mpdPath = _playerUiState.value.currentPlaybackQueue
+            .firstOrNull { it.id == songId }
+            ?.mpdPath
+        if (mpdPath != null) {
+            // Server-owned queue: delete on the server only; the displayed
+            // queue follows the next server snapshot (no local mutation).
+            viewModelScope.launch {
+                mpdRepository.removeFromServerQueue(mpdPath)
+                    .onFailure { error ->
+                        Timber.w(error, "Removing song from MPD server queue failed")
+                    }
+            }
+            return
+        }
         queueUndoStateHolder.removeSongFromQueue(
             scope = viewModelScope,
             mediaController = mediaController,
@@ -2175,6 +2293,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun reorderQueueItem(fromIndex: Int, toIndex: Int) {
+        val queueSnapshot = _playerUiState.value.currentPlaybackQueue
+        val fromSong = queueSnapshot.getOrNull(fromIndex)
+        val toSong = queueSnapshot.getOrNull(toIndex)
+        if (fromSong?.mpdPath != null && toSong?.mpdPath != null) {
+            // Server-owned queue: move on the server only; the displayed
+            // queue follows the next server snapshot (no local mutation).
+            viewModelScope.launch {
+                mpdRepository.moveInServerQueue(fromSong.mpdPath!!, toSong.mpdPath!!)
+                    .onFailure { error ->
+                        Timber.w(error, "Reordering MPD server queue failed")
+                    }
+            }
+            return
+        }
         mediaController?.let { controller ->
             if (fromIndex >= 0 && fromIndex < controller.mediaItemCount &&
                 toIndex >= 0 && toIndex < controller.mediaItemCount) {
@@ -2356,6 +2488,8 @@ class PlayerViewModel @Inject constructor(
 
     private fun updateCurrentPlaybackQueueFromPlayer(playerCtrl: MediaController?) {
         val currentMediaController = playerCtrl ?: mediaController ?: return
+        // In MPD mode the displayed queue is the server queue (projection).
+        if (isMpdUiActive()) return
         val requestId = ++lastQueueUpdateRequestId
         lastQueueUpdateJob?.cancel()
         lastQueueUpdateJob = viewModelScope.launch {
@@ -2433,6 +2567,12 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun applyPreferredRepeatMode(@Player.RepeatMode mode: Int) {
+        if (isMpdSessionContext()) {
+            // The server owns repeat state in an MPD session; applying the
+            // local preference here would be forwarded to the server.
+            pendingRepeatMode = null
+            return
+        }
         playbackStateHolder.updateStablePlayerState { it.copy(repeatMode = mode) }
 
         val controller = mediaController
@@ -2459,6 +2599,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun preparePlaybackAudioMetadataForMedia(mediaId: String?) {
+        if (isMpdUiActive()) return
         // Queue-only changes (shuffle/unshuffle, reordering, repeat toggles) re-announce
         // the same media id while the same track keeps playing. No tracks-changed event
         // follows, so wiping here would blank the player file info until the next real
@@ -2482,6 +2623,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun refreshPlaybackAudioMetadata(player: Player, tracks: Tracks = player.currentTracks) {
+        if (isMpdUiActive()) return
         runCatching {
             val mediaId = player.currentMediaItem?.mediaId
             if (mediaId == null) {
@@ -2585,9 +2727,134 @@ class PlayerViewModel @Inject constructor(
         return playbackStateHolder.currentPosition.value
     }
 
+    /**
+     * Whether the player UI is currently driven by an MPD session. While this
+     * holds, the server snapshot is the only writer of now-playing state:
+     * controller-derived updates (song, queue, play state, repeat/shuffle,
+     * duration, audio format) are ignored so the UI never presents local
+     * assumptions as playback truth. The local player is only the httpd
+     * stream sink in that mode.
+     */
+    private fun isMpdUiActive(): Boolean {
+        if (playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath != null) return true
+        val item = mediaController?.currentMediaItem
+            ?: dualPlayerEngine.masterPlayer.currentMediaItem
+            ?: return false
+        if (item.localConfiguration?.uri?.scheme == "mpd") return true
+        return item.mediaMetadata?.extras
+            ?.containsKey(MediaItemBuilder.EXTERNAL_EXTRA_MPD_PATH) == true
+    }
+
+    /**
+     * Whether the server snapshot may establish the MPD context on its own:
+     * controller setup already ran and restored no local song, so the local
+     * player has no session of its own to present.
+     */
+    /**
+     * Whether local mode preferences (repeat/shuffle restore) must not be
+     * applied because the session belongs to the MPD server: either an MPD
+     * session is already active in the UI, or the last initiated session
+     * was MPD and no local song has taken over since.
+     */
+    private fun isMpdSessionContext(): Boolean =
+        isMpdUiActive() ||
+            (mpdRepository.lastPlaybackWasMpd &&
+                playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath == null)
+
+    private fun canServerEstablishMpdContext(): Boolean =
+        mpdSetupDoneFlow.value &&
+            playbackStateHolder.stablePlayerState.value.currentSong == null &&
+            mpdRepository.serverSnapshotFlow.value?.currentSong != null &&
+            mpdRepository.lastPlaybackWasMpd
+
+    /**
+     * Projects one authoritative server snapshot into the player UI state.
+     * The current song is taken from the projected queue at the server
+     * song position so title, cover, and queue highlight always agree.
+     */
+    private fun projectMpdSnapshot(
+        snapshot: com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlaybackSnapshot
+    ) {
+        val status = snapshot.status
+        val serverSong = snapshot.currentSong
+        val queueSongs = snapshot.queue.map { it.toSong() }
+        val projectedCurrent = when {
+            serverSong == null -> null
+            status.songPos in queueSongs.indices &&
+                queueSongs[status.songPos].mpdPath == serverSong.path ->
+                queueSongs[status.songPos]
+            else -> serverSong.toSong()
+        }
+        val previousPath = playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath
+        val songChanged = previousPath != serverSong?.path
+        val repeatMode = when {
+            status.single -> Player.REPEAT_MODE_ONE
+            status.repeat -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        playbackStateHolder.updateStablePlayerState { state ->
+            state.copy(
+                currentSong = projectedCurrent,
+                currentMediaItemIndex = if (projectedCurrent != null) {
+                    status.songPos.coerceAtLeast(0)
+                } else {
+                    state.currentMediaItemIndex
+                },
+                totalDuration = projectedCurrent?.duration?.coerceAtLeast(0L) ?: 0L,
+                isPlaying = status.isPlaying,
+                playWhenReady = status.isPlaying,
+                isShuffleEnabled = status.random,
+                repeatMode = repeatMode,
+                lyrics = if (songChanged) null else state.lyrics,
+                isLoadingLyrics = if (songChanged) projectedCurrent != null else state.isLoadingLyrics
+            )
+        }
+        _playerUiState.update { it.copy(currentPlaybackQueue = queueSongs.toPlaybackQueue()) }
+        if (projectedCurrent != null) {
+            _isSheetVisible.value = true
+            if (status.elapsedSeconds >= 0f) {
+                playbackStateHolder.setCurrentPosition((status.elapsedSeconds * 1000).toLong())
+            }
+        }
+        if (status.isPlaying) {
+            startProgressUpdates()
+        } else {
+            stopProgressUpdates()
+        }
+        // Audio format from the server report, not the local stream probe.
+        val formatParts = status.audioFormat?.split(":")
+        _playbackAudioMetadata.value = PlaybackAudioMetadata(
+            mediaId = projectedCurrent?.id,
+            mimeType = serverSong?.resolvedMimeType,
+            bitrate = status.bitrateKbps.takeIf { it > 0 }?.times(1000),
+            sampleRate = status.audioSampleRate.takeIf { it > 0 } ?: serverSong?.sampleRate,
+            channelCount = formatParts?.getOrNull(2)?.toIntOrNull(),
+            bitDepth = formatParts?.getOrNull(1)?.toIntOrNull()
+        )
+        if (songChanged) {
+            Timber.d(
+                "MPD projection: %s -> %s (pos %d, state %s)",
+                previousPath,
+                serverSong?.path,
+                status.songPos,
+                status.state
+            )
+            projectedCurrent?.let { song ->
+                viewModelScope.launch {
+                    val uri = song.albumArtUriString?.toUri()
+                    val currentUri =
+                        playbackStateHolder.stablePlayerState.value.currentSong?.albumArtUriString
+                    themeStateHolder.extractAndGenerateColorScheme(uri, currentUri)
+                }
+                loadLyricsForCurrentSong()
+            }
+        }
+    }
+
     private fun syncDisplayedMediaItemIfChanged(player: Player) {
 
         val mediaItem = player.currentMediaItem ?: return
+        if (isMpdUiActive()) return
         val currentSongId = playbackStateHolder.stablePlayerState.value.currentSong?.id
         val currentIndex = playbackStateHolder.stablePlayerState.value.currentMediaItemIndex
         val expectedIndex = if (dualPlayerEngine.isUsingWindowedQueue()) {
@@ -2606,20 +2873,28 @@ class PlayerViewModel @Inject constructor(
         val song = resolveSongFromMediaItem(mediaItem)
         val currentPosition = player.currentPosition.coerceAtLeast(0L)
         val resolvedDuration = if (song != null) {
-            playbackStateHolder.resolveDurationForPlaybackState(
-                reportedDurationMs = player.duration,
-                songDurationHintMs = song.duration.coerceAtLeast(0L),
-                currentPositionMs = currentPosition
-            )
+            if (song.mpdPath != null) {
+                // Live MPD stream: player.duration is the buffered window,
+                // not the song length — trust the library duration.
+                song.duration.coerceAtLeast(0L)
+            } else {
+                playbackStateHolder.resolveDurationForPlaybackState(
+                    reportedDurationMs = player.duration,
+                    songDurationHintMs = song.duration.coerceAtLeast(0L),
+                    currentPositionMs = currentPosition
+                )
+            }
         } else {
             0L
         }
 
+        val keepServerSong = song?.mpdPath != null &&
+            playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath != null
         playbackStateHolder.updateStablePlayerState {
             it.copy(
-                currentSong = song,
+                currentSong = if (keepServerSong) it.currentSong else song,
                 currentMediaItemIndex = expectedIndex,
-                totalDuration = resolvedDuration,
+                totalDuration = if (keepServerSong) it.totalDuration else resolvedDuration,
                 lyrics = null,
                 isLoadingLyrics = song != null,
                 isPlaying = player.isPlaying,
@@ -2640,13 +2915,15 @@ class PlayerViewModel @Inject constructor(
 
     private fun setupMediaControllerListeners(): Unit = traceSection("PlayerViewModel.setupMediaControllerListeners") {
         val playerCtrl = mediaController ?: return
-        playbackStateHolder.updateStablePlayerState {
-            it.copy(
-                isShuffleEnabled = it.isShuffleEnabled,
-                repeatMode = playerCtrl.repeatMode,
-                isPlaying = playerCtrl.isPlaying,
-                playWhenReady = playerCtrl.playWhenReady
-            )
+        if (!isMpdUiActive()) {
+            playbackStateHolder.updateStablePlayerState {
+                it.copy(
+                    isShuffleEnabled = it.isShuffleEnabled,
+                    repeatMode = playerCtrl.repeatMode,
+                    isPlaying = playerCtrl.isPlaying,
+                    playWhenReady = playerCtrl.playWhenReady
+                )
+            }
         }
         preparePlaybackAudioMetadataForMedia(playerCtrl.currentMediaItem?.mediaId)
         refreshPlaybackAudioMetadata(playerCtrl)
@@ -2654,20 +2931,27 @@ class PlayerViewModel @Inject constructor(
         updateCurrentPlaybackQueueFromPlayer(playerCtrl)
 
         playerCtrl.currentMediaItem?.let { mediaItem ->
+            if (isMpdUiActive()) return@let
             playbackStateHolder.ensureCurrentPlaybackOccurrence(mediaItem.mediaId)
             val song = resolveSongFromMediaItem(mediaItem)
 
             if (song != null) {
                 val initialPosition = playerCtrl.currentPosition.coerceAtLeast(0L)
-                val resolvedDuration = playbackStateHolder.resolveDurationForPlaybackState(
-                    reportedDurationMs = playerCtrl.duration,
-                    songDurationHintMs = song.duration.coerceAtLeast(0L),
-                    currentPositionMs = initialPosition
-                )
+                val resolvedDuration = if (song.mpdPath != null) {
+                    song.duration.coerceAtLeast(0L)
+                } else {
+                    playbackStateHolder.resolveDurationForPlaybackState(
+                        reportedDurationMs = playerCtrl.duration,
+                        songDurationHintMs = song.duration.coerceAtLeast(0L),
+                        currentPositionMs = initialPosition
+                    )
+                }
+                val keepServerSong2 = song.mpdPath != null &&
+                    playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath != null
                 playbackStateHolder.updateStablePlayerState {
                     it.copy(
-                        currentSong = song,
-                        totalDuration = resolvedDuration
+                        currentSong = if (keepServerSong2) it.currentSong else song,
+                        totalDuration = if (keepServerSong2) it.totalDuration else resolvedDuration
                     )
                 }
                 syncPlaybackPositionFromPlayer(mediaItem.mediaId, initialPosition)
@@ -2704,6 +2988,17 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isMpdUiActive()) {
+                    // Play/pause display is owned by the server snapshot; keep
+                    // only the progress sampler and sheet visibility in sync.
+                    if (mpdRepository.serverSnapshotFlow.value?.status?.isPlaying == true) {
+                        _isSheetVisible.value = true
+                        startProgressUpdates()
+                    } else {
+                        stopProgressUpdates()
+                    }
+                    return
+                }
                 playbackStateHolder.updateStablePlayerState {
                     it.copy(
                         isPlaying = isPlaying,
@@ -2727,6 +3022,10 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (isMpdUiActive()) {
+                    if (playWhenReady) startProgressUpdates()
+                    return
+                }
                 playbackStateHolder.updateStablePlayerState { it.copy(playWhenReady = playWhenReady) }
                 if (
                     playWhenReady &&
@@ -2738,6 +3037,9 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Local items are dummy stream holders in MPD mode; the
+                // server snapshot owns song/transition presentation.
+                if (isMpdUiActive()) return
                 playbackStateHolder.onPlaybackOccurrenceTransition(mediaItem?.mediaId)
                 // An automatic move to the first entry means a repeat-all queue started over.
                 if (
@@ -2756,24 +3058,30 @@ class PlayerViewModel @Inject constructor(
                         val song = resolveSongFromMediaItem(transitionedItem)
                         
                         val resolvedDuration = if (song != null) {
-                            playbackStateHolder.resolveDurationForPlaybackState(
-                                reportedDurationMs = playerCtrl.duration,
-                                songDurationHintMs = song.duration.coerceAtLeast(0L),
-                                currentPositionMs = playerCtrl.currentPosition.coerceAtLeast(0L)
-                            )
+                            if (song.mpdPath != null) {
+                                song.duration.coerceAtLeast(0L)
+                            } else {
+                                playbackStateHolder.resolveDurationForPlaybackState(
+                                    reportedDurationMs = playerCtrl.duration,
+                                    songDurationHintMs = song.duration.coerceAtLeast(0L),
+                                    currentPositionMs = playerCtrl.currentPosition.coerceAtLeast(0L)
+                                )
+                            }
                         } else {
                             0L
                         }
                         resetLyricsSearchState()
+                        val keepServerSong3 = song?.mpdPath != null &&
+                            playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath != null
                         playbackStateHolder.updateStablePlayerState {
                             it.copy(
-                                currentSong = song,
+                                currentSong = if (keepServerSong3) it.currentSong else song,
                                 currentMediaItemIndex = if (dualPlayerEngine.isUsingWindowedQueue()) {
                                     dualPlayerEngine.getCurrentAbsoluteIndex()
                                 } else {
                                     playerCtrl.currentMediaItemIndex
                                 },
-                                totalDuration = resolvedDuration,
+                                totalDuration = if (keepServerSong3) it.totalDuration else resolvedDuration,
                                 lyrics = null,
                                 isLoadingLyrics = song != null,
                                 playWhenReady = playerCtrl.playWhenReady
@@ -2832,16 +3140,25 @@ class PlayerViewModel @Inject constructor(
                     clearPreparingSongIfMatching(playerCtrl.currentMediaItem?.mediaId)
                     val readyPosition = playerCtrl.currentPosition.coerceAtLeast(0L)
                     val songDurationHint = playbackStateHolder.stablePlayerState.value.currentSong?.duration ?: 0L
-                    val resolvedDuration = playbackStateHolder.resolveDurationForPlaybackState(
-                        reportedDurationMs = playerCtrl.duration,
-                        songDurationHintMs = songDurationHint,
-                        currentPositionMs = readyPosition
-                    )
+                    val resolvedDuration =
+                        if (playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath != null) {
+                            songDurationHint
+                        } else {
+                            playbackStateHolder.resolveDurationForPlaybackState(
+                                reportedDurationMs = playerCtrl.duration,
+                                songDurationHintMs = songDurationHint,
+                                currentPositionMs = readyPosition
+                            )
+                        }
                     syncPlaybackPositionFromPlayer(playerCtrl.currentMediaItem?.mediaId, readyPosition)
-                    playbackStateHolder.updateStablePlayerState { it.copy(totalDuration = resolvedDuration) }
+                    if (playbackStateHolder.stablePlayerState.value.currentSong?.mpdPath == null) {
+                        playbackStateHolder.updateStablePlayerState { it.copy(totalDuration = resolvedDuration) }
+                    }
                     startProgressUpdates()
                 }
-                if (playbackState == Player.STATE_IDLE && playerCtrl.mediaItemCount == 0) {
+                if (playbackState == Player.STATE_IDLE && playerCtrl.mediaItemCount == 0 &&
+                    !isMpdUiActive()
+                ) {
                     clearPreparingSongIfMatching()
                     lyricsStateHolder.cancelLoading()
                     playbackStateHolder.updateStablePlayerState {
@@ -2866,6 +3183,11 @@ class PlayerViewModel @Inject constructor(
                 syncDisplayedMediaItemIfChanged(playerCtrl)
             }
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                // In MPD mode the displayed shuffle state comes from the
+                // server snapshot; touching the controller here would be
+                // forwarded to the server by the session wrapper and could
+                // undo an externally-set random mode.
+                if (isMpdUiActive()) return
                 if (shuffleModeEnabled) {
                     playerCtrl.shuffleModeEnabled = false
                     if (!playbackStateHolder.stablePlayerState.value.isShuffleEnabled) {
@@ -2874,10 +3196,12 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             override fun onRepeatModeChanged(repeatMode: Int) {
+                if (isMpdUiActive()) return
                 playbackStateHolder.updateStablePlayerState { it.copy(repeatMode = repeatMode) }
                 viewModelScope.launch { userPreferencesRepository.setRepeatMode(repeatMode) }
             }
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (isMpdUiActive()) return
                 syncDisplayedMediaItemIfChanged(playerCtrl)
                 if (dualPlayerEngine.isTransitionRunning()) return
 
@@ -2891,6 +3215,7 @@ class PlayerViewModel @Inject constructor(
             }
         }
         playerCtrl.addListener(checkNotNull(mediaControllerPlaybackListener))
+        mpdSetupDoneFlow.value = true
     }
 
 
@@ -3139,6 +3464,20 @@ class PlayerViewModel @Inject constructor(
         }
         val effectiveStartSong = songsToPlay.firstOrNull { it.id == startSong.id } ?: songsToPlay.first()
 
+        // MPD playback is server-authoritative: mirror the local queue onto the
+        // server (clear + add + play) so its httpd stream carries this song and
+        // follows with the queued tracks. The local player only consumes that
+        // stream (every mpd:// item resolves to the same stream URL).
+        val mpdServerOnly = effectiveStartSong.mpdPath != null &&
+            mpdRepository.playDestination ==
+                com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+        if (effectiveStartSong.mpdPath != null) {
+            mpdRepository.playSongsOnServer(songsToPlay, effectiveStartSong)
+                .onFailure { error ->
+                    Timber.w(error, "Setting MPD server queue failed")
+                }
+        }
+
         if (playlistId != null && queueName != "None") {
             appShortcutManager.updateLastPlaylistShortcut(playlistId, queueName)
         }
@@ -3163,8 +3502,17 @@ class PlayerViewModel @Inject constructor(
 
         val startMediaItem = buildResolvedPlaybackMediaItem(effectiveStartSong, playlistId)
 
-        val playSongsAction = {
+        val playSongsAction = mpdPlayAction@ {
             dualPlayerEngine.cancelNext()
+            if (mpdServerOnly) {
+                // Server-speakers destination: load the item for display and
+                // transport controls, but do not prepare/play it locally (no
+                // stream consumption); the server plays through its speakers
+                // and now-playing updates arrive via MPD status polling.
+                dualPlayerEngine.masterPlayer.setMediaItem(startMediaItem)
+                _playerUiState.update { it.copy(isLoadingInitialSongs = false) }
+                return@mpdPlayAction
+            }
             val enginePlayer = dualPlayerEngine.masterPlayer
 
             enginePlayer.setMediaItem(startMediaItem, 0L)
@@ -3229,6 +3577,18 @@ class PlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            if (song.mpdPath != null) {
+                mpdRepository.playSongsOnServer(listOf(song), song)
+                    .onFailure { error -> Timber.w(error, "Setting MPD server queue failed") }
+                if (mpdRepository.playDestination ==
+                    com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+                ) {
+                    // Display/transport only: load the item unprepared so no
+                    // stream is consumed locally.
+                    controller.setMediaItem(buildResolvedPlaybackMediaItem(song))
+                    return@launch
+                }
+            }
             val mediaItem = buildResolvedPlaybackMediaItem(song)
             if (controller.currentMediaItem?.mediaId == song.id) {
                 if (!controller.isPlaying) controller.play()
@@ -3252,6 +3612,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun reshuffleForRepeat() {
+        if (isMpdUiActive()) return
         playbackStateHolder.reshuffleForRepeat(
             currentSongs = _playerUiState.value.currentPlaybackQueue.toList(),
             currentSong = playbackStateHolder.stablePlayerState.value.currentSong,
@@ -3268,6 +3629,19 @@ class PlayerViewModel @Inject constructor(
             ?: playbackStateHolder.stablePlayerState.value.currentSong
             ?: mediaController?.currentMediaItem?.let { resolveSongFromMediaItem(it) }
             ?: currentQueue.firstOrNull()
+
+        if (currentSong?.mpdPath != null) {
+            // Server-authoritative playback: toggle server random mode instead
+            // of reshuffling the local queue (the stream item is unchanged).
+            // No optimistic echo: the UI flips when the server snapshot
+            // confirms the new random state.
+            val newState = !playbackStateHolder.stablePlayerState.value.isShuffleEnabled
+            viewModelScope.launch {
+                mpdRepository.setShuffleOnServer(newState)
+                    .onFailure { error -> Timber.w(error, "Setting MPD shuffle failed") }
+            }
+            return
+        }
 
         playbackStateHolder.toggleShuffle(
             currentSongs = currentQueue,
@@ -4058,6 +4432,36 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
+        val mpdActive = playbackStateHolder.isMpdStreamActive(controller)
+        if (mpdActive) {
+            // Toggle by the SERVER's actual state, not local isPlaying: while
+            // the stream buffers isPlaying is false even though playback is
+            // intended, which used to turn Pause taps into Play (and the
+            // pause never reached the server).
+            val serverState = mpdRepository.nowPlayingStatusFlow.value?.state
+            val serverPlaying = serverState?.let { it == "play" } ?: controller.playWhenReady
+            val serverOnly = mpdRepository.playDestination ==
+                com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+            if (serverPlaying) {
+                if (!serverOnly) controller.pause()
+                viewModelScope.launch {
+                    mpdRepository.setServerPaused(true)
+                        .onFailure { error -> Timber.w(error, "Setting MPD server pause state failed") }
+                }
+            } else {
+                if (!serverOnly) {
+                    if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
+                        controller.prepare()
+                    }
+                    controller.play()
+                }
+                viewModelScope.launch {
+                    mpdRepository.setServerPaused(false)
+                        .onFailure { error -> Timber.w(error, "Setting MPD server pause state failed") }
+                }
+            }
+            return
+        }
         if (controller.isPlaying) {
             controller.pause()
         } else {
@@ -4092,6 +4496,9 @@ class PlayerViewModel @Inject constructor(
                     controller.prepare()
                 }
                 controller.play()
+                if (mpdActive) {
+                    viewModelScope.launch { mpdRepository.setServerPaused(false) }
+                }
             }
         }
     }
@@ -5077,6 +5484,22 @@ class PlayerViewModel @Inject constructor(
     fun playSong(song: Song) {
         viewModelScope.launch {
             val controller = mediaController ?: return@launch
+            if (song.mpdPath != null) {
+                mpdRepository.playSongsOnServer(listOf(song), song)
+                    .onFailure { error -> Timber.w(error, "Setting MPD server queue failed") }
+                val mediaItem = buildResolvedPlaybackMediaItem(song)
+                controller.setMediaItem(mediaItem)
+                if (mpdRepository.playDestination ==
+                    com.lostf1sh.pixelplayeross.data.mpd.model.MpdPlayDestination.SERVER
+                ) {
+                    return@launch
+                }
+                controller.prepare()
+                controller.play()
+                _isSheetVisible.value = true
+                _sheetState.value = PlayerSheetState.EXPANDED
+                return@launch
+            }
             val mediaItem = buildResolvedPlaybackMediaItem(song)
 
             controller.setMediaItem(mediaItem)

@@ -2,6 +2,7 @@ package com.lostf1sh.pixelplayeross.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import com.lostf1sh.pixelplayeross.data.jellyfin.JellyfinRepository
+import com.lostf1sh.pixelplayeross.data.mpd.MpdRepository
 import com.lostf1sh.pixelplayeross.data.navidrome.NavidromeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -16,7 +17,9 @@ import kotlinx.coroutines.flow.StateFlow
 class StreamingProviderLoginViewModel @Inject constructor(
     navidromeRepository: NavidromeRepository,
     jellyfinRepository: JellyfinRepository,
+    mpdRepository: MpdRepository,
 ) : ViewModel() {
     val isNavidromeLoggedIn: StateFlow<Boolean> = navidromeRepository.isLoggedInFlow
     val isJellyfinLoggedIn: StateFlow<Boolean> = jellyfinRepository.isLoggedInFlow
+    val isMpdLoggedIn: StateFlow<Boolean> = mpdRepository.isLoggedInFlow
 }
